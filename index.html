@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=240, initial-scale=1.0, user-scalable=no">
+<title>Oracle Ball</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* The r1 reports a 240x292 viewport (docs say 282), so fill whatever height we get. */
+  html, body { width: 240px; height: 100%; overflow: hidden; background: #000; color: #eee;
+    font: 12px/1.3 -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-user-select: none; user-select: none; }
+  #app { width: 240px; height: 100vh; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; position: relative; }
+
+  /* The orb */
+  #orb { position: relative; width: 206px; height: 206px; border-radius: 50%;
+    background: radial-gradient(circle at 34% 28%, #5a5868 0, #23222c 22%, #0b0b10 52%, #000 72%);
+    box-shadow: 0 10px 30px rgba(254, 80, 0, .18), inset -10px -14px 30px rgba(0, 0, 0, .9);
+    display: flex; align-items: center; justify-content: center; }
+  #orb::after { content: ""; position: absolute; left: 40px; top: 26px; width: 46px; height: 22px; border-radius: 50%;
+    background: rgba(255, 255, 255, .13); transform: rotate(-28deg); filter: blur(3px); }
+  #orb.shaking { animation: shake .9s ease-in-out; }
+  @keyframes shake {
+    0%, 100% { transform: translate(0, 0) rotate(0); }
+    15% { transform: translate(-9px, 4px) rotate(-7deg); }
+    30% { transform: translate(8px, -5px) rotate(6deg); }
+    45% { transform: translate(-7px, -3px) rotate(-5deg); }
+    60% { transform: translate(6px, 4px) rotate(4deg); }
+    75% { transform: translate(-3px, -2px) rotate(-2deg); }
+  }
+
+  /* The window into the liquid */
+  #window { width: 118px; height: 118px; border-radius: 50%;
+    background: radial-gradient(circle at 50% 45%, #10204f 0, #060d26 60%, #01030b 100%);
+    box-shadow: inset 0 4px 14px rgba(0, 0, 0, .95), 0 0 0 3px #15151c;
+    display: flex; align-items: center; justify-content: center; overflow: hidden; }
+
+  /* The floating hexagon that carries the answer */
+  #face { width: 100px; height: 88px; display: flex; align-items: center; justify-content: center; text-align: center;
+    clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
+    background: radial-gradient(circle, #3a1a0a 0, #1d0b03 80%);
+    padding: 8px 14px; color: #ffd9c2; font-weight: 700; font-size: 13px; line-height: 1.15;
+    text-shadow: 0 0 6px #FE5000, 0 0 2px #FE5000; text-transform: uppercase; letter-spacing: .3px;
+    opacity: 0; transform: scale(.6) rotate(-20deg); filter: blur(6px);
+    transition: opacity .9s ease, transform .9s ease, filter .9s ease; }
+  #face.show { opacity: 1; transform: scale(1) rotate(0); filter: blur(0); }
+  #face.small { font-size: 11px; }
+  #face.idle { color: #8a7a70; text-shadow: none; font-size: 11px; text-transform: none; font-weight: 600; }
+
+  /* Pack name, hints, toast */
+  #pack { margin-top: 14px; color: #FE5000; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; font-size: 11px; }
+  #hint { margin-top: 3px; color: #666; font-size: 10px; text-align: center; }
+  #voice { position: absolute; top: 6px; right: 8px; font-size: 10px; color: #444; }
+  #voice.on { color: #FE5000; }
+  #count { position: absolute; top: 6px; left: 8px; font-size: 10px; color: #444; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="count"></div>
+  <div id="voice">voice off</div>
+  <div id="orb"><div id="window"><div id="face" class="idle show">Ask a question, then shake</div></div></div>
+  <div id="pack"></div>
+  <div id="hint">shake or click to answer · wheel: change style · hold: voice</div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const onR1 = typeof PluginMessageHandler !== 'undefined';
+
+  /* ---------- log, sent to the laptop's dev_server.py when served over http ---------- */
+  // Only when served from the laptop's dev_server.py (not on GitHub Pages).
+  const remote = location.protocol === 'http:' && !/github\.io$/.test(location.hostname) ? [] : null;
+  if (remote) setInterval(() => {
+    if (!remote.length) return;
+    fetch('/log', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(remote.splice(0, remote.length)) }).catch(() => {});
+  }, 1000);
+  function log(msg) {
+    const text = typeof msg === 'string' ? msg : JSON.stringify(msg);
+    if (!onR1) console.log(text);
+    if (remote && remote.length < 200) remote.push('[oracle] ' + text);
+  }
+  window.addEventListener('error', (e) => log('JS error: ' + e.message));
+  log(onR1 ? 'oracle ball on r1' : 'browser mode: space/S = shake, arrows = wheel, hold H = voice');
+
+  /* ---------- answer styles (wheel switches between them) ---------- */
+  const packs = [
+    { name: 'Oracle', answers: [
+      'Absolutely', 'The stars say yes', 'Count on it', 'Go for it', 'All signs point up', 'Yes, but be quick',
+      'Too foggy to tell', 'Ask again after a snack', 'The spirits are on break', 'Even I don\'t know', 'Try again in a minute',
+      'Doubtful', 'Not a chance', 'The answer is no', 'Hard pass', 'Let it go' ] },
+    { name: 'Sassy', answers: [
+      'Obviously', 'Do you even need to ask?', 'Big yes energy', 'Sure, why not', 'Bold of you to ask',
+      'I\'m not touching that one', 'Ask me after coffee', 'Lol, no', 'Absolutely not, bestie', 'In your dreams' ] },
+    { name: 'Pirate', answers: [
+      'Aye!', 'Arr, that be a yes', 'Yo ho, definitely', 'The sea says maybe', 'Ask the parrot',
+      'Fog on the horizon, try again', 'Not on yer life', 'Walk the plank, that\'s a no' ] },
+    { name: 'Decide', answers: [
+      'Do it now', 'Sleep on it', 'Pick the other option', 'Go with your gut', 'Ask a friend',
+      'Not today', 'Yes, but smaller', 'Wait a week', 'Flip a coin', 'The first idea was right' ] },
+    { name: 'Trump-isms', answers: [
+      'Tremendous. Huge yes', 'Believe me, yes', 'Nobody does yes better', 'Many people are saying yes',
+      'The best answer. Yes', 'We\'ll see what happens', 'Very unfair question', 'Fake question. Next!',
+      'Sad! No', 'Wrong!', 'Total disaster. No', 'Ask again, bigly' ] },
+    { name: 'Gen Z', answers: [
+      'No cap, yes', 'It\'s giving yes', 'Bet', 'Slay. Go for it', 'Lowkey yes', 'Fr fr yes',
+      'Delulu, but do it', 'Mid. Ask again', 'Not the vibe', 'That\'s sus. No', 'Big L. No', 'Skibidi... maybe?',
+      'Ohio-level no', 'Touch grass, then ask' ] },
+    { name: 'Valley Girl', answers: [
+      'Like, totally!', 'Oh my god, yes', 'Literally yes', 'Duh, obviously', 'Um, maybe? Whatever',
+      'Ugh, ask me later', 'As if!', 'Um, no. Just no', 'Gag me. No way', 'So not happening' ] },
+    { name: 'Surfer Dude', answers: [
+      'Totally tubular, yes', 'Gnarly, dude. Go for it', 'Radical yes, bro', 'Cowabunga, yes!',
+      'Hang loose, maybe', 'Wait for the next wave', 'Whoa, heavy. Ask later', 'Bummer, dude. No',
+      'Wipeout. No way', 'Not stoked on it, bro' ] },
+    { name: 'Redneck', answers: [
+      'Hell yeah, buddy', 'Sure as shootin\'', 'I reckon so', 'Is the sky blue? Yes', 'Hold my beer. Yes',
+      'Ask me after the game', 'Maybe, if the truck starts', 'Ain\'t no way', 'Not in a month of Sundays',
+      'Bless your heart. No' ] },
+    { name: 'Shakespeare', answers: [
+      'Verily, yes', 'Aye, forsooth', 'It is writ in the stars', 'Perchance', 'Ask anon',
+      'Methinks not', 'Nay, by my troth', 'Fie! Never' ] },
+    { name: 'Robot', answers: [
+      'AFFIRMATIVE', 'PROBABILITY: 99%', 'YES. BEEP BOOP', 'COMPUTING... MAYBE', 'ERROR 404: ANSWER',
+      'REBOOT AND ASK AGAIN', 'NEGATIVE', 'DOES NOT COMPUTE' ] },
+    { name: 'Sportscaster', answers: [
+      'And it\'s GOOD!', 'Touchdown! Yes!', 'Slam dunk, folks', 'Too close to call',
+      'Going to the replay booth', 'We\'ll go to overtime', 'Flag on the play! No', 'Swing and a miss' ] },
+    { name: 'Grandma', answers: [
+      'Yes, sweetie', 'Of course, dear', 'Ask your grandpa', 'Eat something first',
+      'Maybe, wear a sweater', 'Not in my house', 'Oh honey, no', 'Back in my day? No' ] }
+  ];
+
+  /* ---------- storage (rabbitOS injects creationStorage late; values must be base64) ---------- */
+  function getStore() {
+    return new Promise((resolve) => {
+      let tries = 0;
+      (function check() {
+        const s = window.creationStorage && window.creationStorage.plain;
+        if (s || tries++ >= 20 || !onR1) resolve(s || null);
+        else setTimeout(check, 100);
+      })();
+    });
+  }
+  const b64 = (s) => btoa(unescape(encodeURIComponent(s)));
+  const unb64 = (s) => decodeURIComponent(escape(atob(s)));
+  async function save(key, value) {
+    try {
+      const store = await getStore();
+      if (store) await store.setItem(key, b64(JSON.stringify(value)));
+      else localStorage.setItem('oracle.' + key, JSON.stringify(value));
+    } catch (e) { log('save failed: ' + e); }
+  }
+  async function load(key, fallback) {
+    try {
+      const store = await getStore();
+      const raw = store ? await store.getItem(key) : localStorage.getItem('oracle.' + key);
+      log('load ' + key + ' via ' + (store ? 'creationStorage' : 'localStorage'));
+      if (raw == null) return fallback;
+      return JSON.parse(store ? unb64(raw) : raw);
+    } catch (e) { log('load failed: ' + e); return fallback; }
+  }
+
+  /* ---------- state ---------- */
+  let packIdx = 0, voice = false, total = 0;
+  let busy = false, lastAnswer = -1, saveTimer = null;
+  const face = $('face'), orb = $('orb');
+
+  function saveSoon() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => save('state', { packIdx, voice, total }), 400);
+  }
+  function drawStatus() {
+    $('pack').textContent = '◂ ' + packs[packIdx].name + ' ▸';
+    $('voice').textContent = voice ? 'voice on' : 'voice off';
+    $('voice').classList.toggle('on', voice);
+    $('count').textContent = total ? total + ' asked' : '';
+  }
+  function idle(text) {
+    face.className = 'idle show';
+    face.textContent = text || 'Ask a question, then shake';
+  }
+
+  load('state', null).then((s) => {
+    if (s) {
+      packIdx = Math.min(Math.max(s.packIdx | 0, 0), packs.length - 1);
+      voice = !!s.voice;
+      total = s.total | 0;
+    }
+    drawStatus();
+  });
+  drawStatus();
+
+  /* ---------- the answer ---------- */
+  function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
+
+  function reveal(source) {
+    if (busy) return;
+    busy = true;
+    log('reveal via ' + source);
+    face.classList.remove('show');
+    orb.classList.remove('shaking');
+    void orb.offsetWidth; // restart the animation
+    orb.classList.add('shaking');
+    buzz(80);
+
+    setTimeout(() => {
+      const list = packs[packIdx].answers;
+      let i;
+      do { i = Math.floor(Math.random() * list.length); } while (list.length > 1 && i === lastAnswer);
+      lastAnswer = i;
+      const text = list[i];
+      face.className = text.length > 16 ? 'small' : '';
+      face.textContent = text;
+      void face.offsetWidth;
+      face.classList.add('show');
+      orb.classList.remove('shaking');
+      total++;
+      drawStatus();
+      saveSoon();
+      log('answer: ' + packs[packIdx].name + ' / ' + text);
+      if (voice) say(text);
+      setTimeout(() => { busy = false; }, 900);
+    }, 950);
+  }
+
+  /* Voice: ask rabbitOS to read the answer aloud (experimental: it goes through rabbit's LLM). */
+  function say(text) {
+    if (!onR1) { log('(voice only works on the r1): ' + text); return; }
+    try {
+      PluginMessageHandler.postMessage(JSON.stringify({
+        message: 'Say exactly this and nothing else: "' + text + '"',
+        useLLM: true, wantsR1Response: true, wantsJournalEntry: false
+      }));
+    } catch (e) { log('say failed: ' + e); }
+  }
+  window.onPluginMessage = (data) => log('reply: ' + JSON.stringify(data).slice(0, 300));
+
+  /* ---------- shake detection ---------- */
+  // Uses rawX/Y/Z (m/s^2). A shake is two big jumps between samples within half a second.
+  const JUMP = 9;          // m/s^2 summed over the three axes between two samples
+  const HITS = 2;
+  const WINDOW_MS = 500;
+  let prev = null, hits = [], peak = 0, lastPeakLog = 0, sensorOn = false;
+
+  function onAccel(d) {
+    if (!d) return;
+    let x, y, z;
+    if (d.rawX !== undefined) { x = d.rawX; y = d.rawY; z = d.rawZ; }
+    else if (d.tiltX !== undefined) { x = d.tiltX * 9.8; y = d.tiltY * 9.8; z = d.tiltZ * 9.8; }
+    else { x = d.x || 0; y = d.y || 0; z = d.z || 0; }
+    const now = Date.now();
+    if (prev) {
+      const jump = Math.abs(x - prev.x) + Math.abs(y - prev.y) + Math.abs(z - prev.z);
+      if (jump > peak) peak = jump;
+      if (jump > JUMP) {
+        hits = hits.filter((t) => now - t < WINDOW_MS);
+        hits.push(now);
+        if (hits.length >= HITS) { hits = []; reveal('shake ' + jump.toFixed(1)); }
+      }
+    }
+    prev = { x, y, z };
+    // Log the biggest movement every few seconds so the threshold can be tuned from the laptop.
+    if (now - lastPeakLog > 3000) { if (peak > 3) log('accel peak jump ' + peak.toFixed(1)); peak = 0; lastPeakLog = now; }
+  }
+
+  function startSensor() {
+    if (sensorOn) return;
+    let tries = 0;
+    (function check() {
+      const acc = window.creationSensors && window.creationSensors.accelerometer;
+      if (acc) {
+        try { acc.start(onAccel, { frequency: 30 }); sensorOn = true; log('accelerometer started'); }
+        catch (e) { log('accel start failed: ' + e); }
+      } else if (onR1 && tries++ < 30) setTimeout(check, 100);
+      else log('no accelerometer');
+    })();
+  }
+  function stopSensor() {
+    if (!sensorOn) return;
+    try { window.creationSensors.accelerometer.stop(); } catch (e) { log('accel stop failed: ' + e); }
+    sensorOn = false; prev = null;
+  }
+  document.addEventListener('visibilitychange', () => (document.hidden ? stopSensor() : startSensor()));
+  startSensor();
+
+  /* ---------- hardware events ---------- */
+  function wheel(dir) {
+    if (busy) return;
+    packIdx = (packIdx + (dir > 0 ? 1 : packs.length - 1)) % packs.length;
+    drawStatus();
+    idle(packs[packIdx].name + ' mode. Ask, then shake');
+    saveSoon();
+  }
+  window.addEventListener('scrollUp', () => wheel(1));
+  window.addEventListener('scrollDown', () => wheel(-1));
+  window.addEventListener('sideClick', () => reveal('button'));
+  window.addEventListener('longPressStart', () => {
+    voice = !voice;
+    drawStatus();
+    idle(voice ? 'Voice on: the r1 will read answers aloud' : 'Voice off');
+    buzz(40);
+    saveSoon();
+    log('voice ' + voice);
+  });
+  orb.addEventListener('click', () => reveal('tap'));
+
+  /* ---------- keyboard stand-ins in a desktop browser ---------- */
+  if (!onR1) {
+    window.addEventListener('keydown', (e) => {
+      if (e.repeat) return;
+      const fire = (name) => window.dispatchEvent(new Event(name));
+      if (e.key === 'ArrowUp') fire('scrollUp');
+      else if (e.key === 'ArrowDown') fire('scrollDown');
+      else if (e.key === ' ' || e.key === 's') { e.preventDefault(); fire('sideClick'); }
+      else if (e.key === 'h') fire('longPressStart');
+    });
+  }
+})();
+</script>
+</body>
+</html>
