@@ -53,6 +53,8 @@
   #voice { position: absolute; top: 6px; right: 8px; font-size: 10px; color: #444; }
   #voice.on { color: #FE5000; }
   #count { position: absolute; top: 6px; left: 8px; font-size: 10px; color: #444; }
+  #vstat { position: absolute; bottom: 4px; left: 0; right: 0; text-align: center; font-size: 9px; color: #777;
+    transition: opacity .4s; }
 </style>
 </head>
 <body>
@@ -62,6 +64,7 @@
   <div id="orb"><div id="window"><div id="face" class="idle show">Ask a question, then shake</div></div></div>
   <div id="pack"></div>
   <div id="hint">shake or click to answer · wheel: change style · hold: voice</div>
+  <div id="vstat"></div>
 </div>
 
 <script>
@@ -222,14 +225,69 @@
       drawStatus();
       saveSoon();
       log('answer: ' + packs[packIdx].name + ' / ' + text);
-      if (voice) say(text);
+      if (voice) say(packIdx, i, text);
       setTimeout(() => { busy = false; }, 900);
     }, 950);
   }
 
-  /* Voice: ask rabbitOS to read the answer aloud (experimental: it goes through rabbit's LLM). */
-  function say(text) {
-    if (!onR1) { log('(voice only works on the r1): ' + text); return; }
+  /* ---------- voice ----------
+     Each answer has a recorded clip, voice/p<style>_<answer>.mp3 (made by tools/make_voice.py).
+     The r1's web view may block sound until the screen has been touched once, so the first
+     touch plays a silent clip to unlock it. If a clip can't play, fall back to the browser's
+     own speech, then to rabbit's assistant. The status line shows what happened. */
+  const audio = new Audio();
+  audio.preload = 'auto';
+  let audioReady = false, vstatTimer = null, pendingFallback = null;
+
+  function vstat(text) {
+    const el = $('vstat');
+    el.textContent = text;
+    el.style.opacity = 1;
+    clearTimeout(vstatTimer);
+    vstatTimer = setTimeout(() => { el.style.opacity = 0; }, 5000);
+    log('voice: ' + text);
+  }
+  function unlockAudio() {
+    if (audioReady) return;
+    audio.src = 'voice/silence.mp3';
+    audio.play().then(() => { audioReady = true; if (voice) vstat('sound ready'); })
+      .catch((e) => log('unlock failed: ' + (e && e.name)));
+  }
+  document.addEventListener('touchstart', unlockAudio, { passive: true });
+  document.addEventListener('click', unlockAudio);
+  audio.addEventListener('error', () => {
+    if (pendingFallback) { vstat('clip failed to load, trying another voice'); const f = pendingFallback; pendingFallback = null; f(); }
+  });
+  audio.addEventListener('playing', () => { pendingFallback = null; });
+
+  function say(p, i, text) {
+    pendingFallback = () => speakFallback(text);
+    audio.src = 'voice/p' + p + '_' + i + '.mp3';
+    audio.play().then(() => { audioReady = true; vstat('voice: playing'); }).catch((e) => {
+      const name = (e && e.name) || 'error';
+      if (name === 'NotAllowedError') {
+        pendingFallback = null;
+        vstat('sound blocked: tap the screen once, then try again');
+        speakFallback(text);
+      } else if (name !== 'AbortError') {
+        log('clip play failed: ' + name);
+      }
+    });
+  }
+
+  function speakFallback(text) {
+    const synth = window.speechSynthesis;
+    if (synth && synth.getVoices && synth.getVoices().length) {
+      try { synth.cancel(); synth.speak(new SpeechSynthesisUtterance(text)); vstat('voice: browser speech'); return; }
+      catch (e) { log('speechSynthesis failed: ' + e); }
+    }
+    askRabbitToSay(text);
+  }
+
+  /* Last resort: ask rabbit's assistant to read the answer aloud. */
+  function askRabbitToSay(text) {
+    if (!onR1) { log('(rabbit voice only works on the r1): ' + text); return; }
+    vstat('voice: asking rabbit');
     try {
       PluginMessageHandler.postMessage(JSON.stringify({
         message: 'Say exactly this and nothing else: "' + text + '"',
@@ -301,7 +359,8 @@
   window.addEventListener('longPressStart', () => {
     voice = !voice;
     drawStatus();
-    idle(voice ? 'Voice on: the r1 will read answers aloud' : 'Voice off');
+    idle(voice ? 'Voice on. Tap the ball to hear an answer' : 'Voice off');
+    if (voice && !audioReady) vstat('if there\'s no sound, tap the screen once');
     buzz(40);
     saveSoon();
     log('voice ' + voice);

@@ -17,9 +17,14 @@ The app runs from <https://crosan1c.github.io/oracle-ball/>, so it works on any 
 |---|---|
 | Shake the r1, press the side button, or tap the ball | Get an answer |
 | Scroll wheel | Change the answer style |
-| Hold the side button | Voice on/off: the r1 reads answers aloud (experimental) |
+| Hold the side button | Voice on/off: the r1 reads answers aloud |
 
 The r1 remembers your style, the voice setting and how many questions you've asked.
+
+Voice plays a recorded clip for each answer (in `voice/`). If there's no sound, tap the screen once:
+the r1 may block sound until the screen has been touched. A small line at the bottom shows what
+the voice did. After changing the answers, re-record the clips with `python tools/make_voice.py`
+(Windows with ffmpeg).
 
 ## Answer styles
 
